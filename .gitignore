@@ -1,0 +1,27 @@
+# Node / Mobile
+node_modules/
+mobile/dist/
+mobile/.vite/
+*.local
+
+# .NET / Windows
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.vs/
+.vs/
+TestResults/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets & Environment
+.env
+.env.*
+*.pfx
+*.key

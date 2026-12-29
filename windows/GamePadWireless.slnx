@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="GamePadWireless.Cli/GamePadWireless.Cli.csproj" />
+  <Project Path="GamePadWireless.Core/GamePadWireless.Core.csproj" />
+  <Project Path="GamePadWireless.Server/GamePadWireless.Server.csproj" />
+  <Project Path="GamePadWireless.Tests/GamePadWireless.Tests.csproj" />
+  <Project Path="GamePadWireless.Windows/GamePadWireless.Windows.csproj" />
+</Solution>

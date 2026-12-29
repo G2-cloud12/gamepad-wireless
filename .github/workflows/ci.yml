@@ -1,0 +1,51 @@
+name: CI & Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  mobile-test-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  windows-companion-build:
+    runs-on: windows-latest
+    needs: mobile-test-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+      - name: Build mobile static bundle for companion wwwroot
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test .NET Core & Server
+        run: dotnet test windows/GamePadWireless.Tests/GamePadWireless.Tests.csproj -c Release
+      - name: Publish Windows Companion (win-x64)
+        run: dotnet publish windows/GamePadWireless.Windows/GamePadWireless.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release-win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GamePadWireless-win-x64
+          path: release-win-x64/
