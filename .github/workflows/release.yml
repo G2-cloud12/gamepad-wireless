@@ -1,0 +1,45 @@
+name: Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+      - name: Build mobile static bundle
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish Windows Companion (win-x64)
+        run: dotnet publish windows/GamePadWireless.Windows/GamePadWireless.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release-win-x64
+      - name: Package zip
+        shell: pwsh
+        run: Compress-Archive -Path release-win-x64/* -DestinationPath GamePadWireless-win-x64.zip -Force
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: GamePad Wireless v1.0.0
+          files: GamePadWireless-win-x64.zip
+          body: |
+            ## GamePad Wireless v1.0.0 (Windows 10/11 + Android PWA)
+            1. Install **ViGEmBus v1.22.0** first: https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0
+            2. Download and unzip `GamePadWireless-win-x64.zip`, then run `GamePadWireless.exe`.
+            3. Scan the QR code on your Android phone and tap **Add to Home screen** in Chrome.
