@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { ActionButtons } from './components/ActionButtons';
 import { AnalogStick } from './components/AnalogStick';
+import { BrowserReceiverView } from './components/BrowserReceiverView';
 import { CenterCluster } from './components/CenterCluster';
 import { ConnectionModal } from './components/ConnectionModal';
 import { CustomizeModal } from './components/CustomizeModal';
@@ -10,6 +11,7 @@ import { DraggableWrapper } from './components/DraggableWrapper';
 import { AnalogTrigger, BumperButton } from './components/ShoulderTriggers';
 import { TestModeOverlay } from './components/TestModeOverlay';
 import { GamepadWebSocketClient } from './network/gamepadClient';
+import { WebRtcControllerClient } from './network/webrtcClient';
 import {
   ButtonFlag,
   NEUTRAL_CONTROLLER_STATE,
@@ -27,6 +29,13 @@ import {
 } from './utils/storage';
 
 export function App() {
+  const initialParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const initialRoom = initialParams.get('room') || '';
+
+  const [isReceiverMode, setIsReceiverMode] = useState(
+    initialParams.get('mode') === 'receiver'
+  );
   const [settings, setSettings] = useState<ControllerSettings>(() => loadSettings());
   const [connInfo, setConnInfo] = useState<ConnectionInfo>(() => loadSavedConnection());
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
@@ -46,7 +55,6 @@ export function App() {
   const [displayState, setDisplayState] = useState<ControllerState>(NEUTRAL_CONTROLLER_STATE);
   const [lastPacket, setLastPacket] = useState<string | undefined>(undefined);
 
-  // Separate masks so simultaneous multi-touch groups never overwrite each other
   const masksRef = useRef({
     abxy: 0,
     dpad: 0,
@@ -59,7 +67,9 @@ export function App() {
     guide: false,
   });
   const stateRef = useRef<ControllerState>({ ...NEUTRAL_CONTROLLER_STATE });
-  const clientRef = useRef<GamepadWebSocketClient | null>(null);
+  const wsClientRef = useRef<GamepadWebSocketClient | null>(null);
+  const rtcClientRef = useRef<WebRtcControllerClient | null>(null);
+  const activeTransportRef = useRef<'ws' | 'rtc' | null>(null);
 
   const pushState = useCallback(() => {
     const m = masksRef.current;
@@ -77,7 +87,11 @@ export function App() {
       b,
     };
     stateRef.current = next;
-    clientRef.current?.updateState(next);
+    if (activeTransportRef.current === 'rtc') {
+      rtcClientRef.current?.updateState(next);
+    } else if (activeTransportRef.current === 'ws') {
+      wsClientRef.current?.updateState(next);
+    }
     setDisplayState(next);
   }, []);
 
@@ -94,14 +108,17 @@ export function App() {
       guide: false,
     };
     stateRef.current = { ...NEUTRAL_CONTROLLER_STATE };
-    clientRef.current?.updateState(NEUTRAL_CONTROLLER_STATE);
+    if (activeTransportRef.current === 'rtc') {
+      rtcClientRef.current?.updateState(NEUTRAL_CONTROLLER_STATE);
+    } else if (activeTransportRef.current === 'ws') {
+      wsClientRef.current?.updateState(NEUTRAL_CONTROLLER_STATE);
+    }
     setDisplayState(NEUTRAL_CONTROLLER_STATE);
   }, []);
 
-  // Initialize WebSocket client
   useEffect(() => {
-    const client = new GamepadWebSocketClient({
-      onStatusChange: (nextStatus, detail) => {
+    const events = {
+      onStatusChange: (nextStatus: ConnectionStatus, detail?: string) => {
         setStatus(nextStatus);
         setStatusDetail(detail);
         if (nextStatus === 'connected') {
@@ -109,24 +126,36 @@ export function App() {
         }
       },
       onLatencyChange: setLatencyMs,
-      onServerInfo: (info) => setServerName(info.serverName),
-      onPacketSent: (pkt) => setLastPacket(pkt),
-    });
-    clientRef.current = client;
+      onServerInfo: (info: { serverName: string; driver: string; gamepadReady: boolean }) =>
+        setServerName(info.serverName),
+      onPacketSent: (pkt: string) => setLastPacket(pkt),
+    };
 
-    // Auto-connect if QR code URL provided both ip and pin
-    const initial = loadSavedConnection();
+    const wsClient = new GamepadWebSocketClient(events);
+    const rtcClient = new WebRtcControllerClient(events);
+    wsClientRef.current = wsClient;
+    rtcClientRef.current = rtcClient;
+
+    // Auto-connect if ?room=XXXXXX or ?ip=...&pin=... is in URL
     const params = new URLSearchParams(window.location.search);
-    if (initial.ip && initial.pin && params.has('pin')) {
-      client.connect(initial);
+    const roomParam = params.get('room');
+    const initial = loadSavedConnection();
+    if (params.get('mode') !== 'receiver') {
+      if (roomParam) {
+        activeTransportRef.current = 'rtc';
+        rtcClient.connect(roomParam);
+      } else if (initial.ip && initial.pin && params.has('pin')) {
+        activeTransportRef.current = 'ws';
+        wsClient.connect(initial);
+      }
     }
 
     return () => {
-      client.disconnect();
+      wsClient.disconnect();
+      rtcClient.disconnect();
     };
   }, []);
 
-  // Prevent stuck inputs on tab switch / screen lock
   useEffect(() => {
     const handleVisibility = () => {
       if (document.hidden) resetAllInputs();
@@ -151,6 +180,10 @@ export function App() {
     };
   }, [resetAllInputs]);
 
+  if (isReceiverMode) {
+    return <BrowserReceiverView onSwitchToController={() => setIsReceiverMode(false)} />;
+  }
+
   const handleSettingsChange = (next: ControllerSettings) => {
     setSettings(next);
     saveSettings(next);
@@ -168,17 +201,34 @@ export function App() {
     handleSettingsChange(next);
   };
 
-  const handleConnect = (info: ConnectionInfo) => {
+  const handleConnectOnline = (roomCode: string) => {
+    wsClientRef.current?.disconnect();
+    activeTransportRef.current = 'rtc';
+    rtcClientRef.current?.connect(roomCode);
+  };
+
+  const handleConnectLan = (info: ConnectionInfo) => {
+    rtcClientRef.current?.disconnect();
     setConnInfo(info);
     saveConnection(info);
-    clientRef.current?.connect(info);
+    activeTransportRef.current = 'ws';
+    wsClientRef.current?.connect(info);
+  };
+
+  const handleDisconnect = () => {
+    wsClientRef.current?.disconnect();
+    rtcClientRef.current?.disconnect();
+    activeTransportRef.current = null;
   };
 
   const handleToggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
-        if ('orientation' in screen && typeof (screen.orientation as { lock?: (o: string) => Promise<void> }).lock === 'function') {
+        if (
+          'orientation' in screen &&
+          typeof (screen.orientation as { lock?: (o: string) => Promise<void> }).lock === 'function'
+        ) {
           (screen.orientation as { lock: (o: string) => Promise<void> }).lock('landscape').catch(() => {});
         }
       } else {
@@ -193,7 +243,6 @@ export function App() {
 
   return (
     <div className="relative w-full h-full bg-[radial-gradient(ellipse_at_top,_#161b26_0%,_#090b0f_70%)] flex flex-col justify-between p-2.5 sm:p-4 overflow-hidden select-none touch-none">
-      {/* Portrait Orientation Reminder */}
       {isPortrait && (
         <div className="fixed top-2 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md">
           <RotateCw className="w-3.5 h-3.5" />
@@ -201,7 +250,7 @@ export function App() {
         </div>
       )}
 
-      {/* TOP SHOULDER ROW: LT/LB & RB/RT */}
+      {/* TOP SHOULDER ROW */}
       <div className="flex items-center justify-between px-2 sm:px-6 z-20">
         <div className="flex items-center gap-2.5">
           <AnalogTrigger
@@ -246,9 +295,8 @@ export function App() {
         </div>
       </div>
 
-      {/* MAIN GAMEPAD BODY: LEFT CLUSTER | CENTER CLUSTER | RIGHT CLUSTER */}
+      {/* MAIN GAMEPAD BODY */}
       <div className="flex-1 flex items-center justify-between px-1 sm:px-6 gap-2 min-h-0">
-        {/* LEFT SIDE: Left Analog Stick + D-Pad */}
         <div className="flex items-center gap-3 sm:gap-6">
           <DraggableWrapper
             id="leftStick"
@@ -295,7 +343,6 @@ export function App() {
           </DraggableWrapper>
         </div>
 
-        {/* CENTER: Status, Guide, Start, Back */}
         <CenterCluster
           status={status}
           statusDetail={statusDetail}
@@ -308,7 +355,7 @@ export function App() {
           onToggleTestMode={() => setTestMode((v) => !v)}
           onToggleFullscreen={handleToggleFullscreen}
           onOpenConnect={() => setShowConnectModal(true)}
-          onDisconnect={() => clientRef.current?.disconnect()}
+          onDisconnect={handleDisconnect}
           onOpenCustomize={() => setShowCustomizeModal(true)}
           onFinishEdit={() => setEditMode(false)}
           onBackChange={(pressed) => {
@@ -325,7 +372,6 @@ export function App() {
           }}
         />
 
-        {/* RIGHT SIDE: Right Analog Stick + ABXY */}
         <div className="flex items-center gap-3 sm:gap-6">
           <DraggableWrapper
             id="rightStick"
@@ -373,15 +419,20 @@ export function App() {
         </div>
       </div>
 
-      {/* Modals & Test Mode */}
       {testMode && <TestModeOverlay state={displayState} lastPacket={lastPacket} />}
 
       {showConnectModal && (
         <ConnectionModal
           initialInfo={connInfo}
+          initialRoomCode={initialRoom}
           status={status}
           statusDetail={statusDetail}
-          onConnect={handleConnect}
+          onConnectOnline={handleConnectOnline}
+          onConnectLan={handleConnectLan}
+          onOpenReceiverMode={() => {
+            setShowConnectModal(false);
+            setIsReceiverMode(true);
+          }}
           onClose={() => setShowConnectModal(false)}
         />
       )}
